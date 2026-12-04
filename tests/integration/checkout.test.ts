@@ -70,6 +70,18 @@ describe("checkout", () => {
     expect(data.error).toMatch(/expired/);
   });
 
+  it("refuses a cart that asks for more than is in stock, with the same 409 as a lost race", async () => {
+    const user = await createUser("a@test.com");
+    const { product, variant } = await createCatalog();
+    await addToCart(user.id, product.id, variant.id, 6); // variant stock is 5
+
+    const { status, data } = await checkout(user);
+
+    expect(status).toBe(409);
+    expect(data.error).toMatch(/Only 5 available/);
+    expect(await prisma.order.count()).toBe(0);
+  });
+
   it("sells the last unit to exactly one of two simultaneous buyers", async () => {
     const a = await createUser("a@test.com");
     const b = await createUser("b@test.com");

@@ -121,7 +121,9 @@ export async function POST(req: NextRequest) {
           {
             error: `Insufficient stock for "${item.product.name}". Only ${availableStock} available.`,
           },
-          { status: 400 }
+          // 409 like the sold-out check inside the transaction: which of the two catches a
+          // race depends on timing, and clients should get the same answer either way.
+          { status: 409 }
         );
       }
 
