@@ -33,12 +33,32 @@ export function getJwtSecret(): string {
   return secret!;
 }
 
+/** Razorpay is optional (without it checkout offers COD only), but half a configuration is a mistake. */
+export function razorpayEnvProblem(env: Record<string, string | undefined> = process.env): string | null {
+  const id = env.RAZORPAY_KEY_ID;
+  const secret = env.RAZORPAY_KEY_SECRET;
+  if (!!id !== !!secret) return "Set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or neither (COD only).";
+  if (id && !/^rzp_(test|live)_/.test(id)) return "RAZORPAY_KEY_ID should start with rzp_test_ or rzp_live_.";
+  if (id?.startsWith("rzp_live_") && env.NODE_ENV !== "production") {
+    return "RAZORPAY_KEY_ID is a live key outside production. Use a rzp_test_ key for development.";
+  }
+  return null;
+}
+
 /** Throws with every problem found. Called once when the server starts. */
 export function assertServerEnv() {
   const problems: string[] = [];
   const jwt = jwtSecretProblem(process.env.JWT_SECRET);
   if (jwt) problems.push(`${jwt} ${HOW_TO_FIX}`);
   if (!process.env.DATABASE_URL) problems.push("DATABASE_URL is not set. See .env.example.");
+  const razorpay = razorpayEnvProblem();
+  if (razorpay) problems.push(razorpay);
+  if (process.env.RAZORPAY_KEY_ID && !process.env.RAZORPAY_WEBHOOK_SECRET) {
+    console.warn(
+      "RAZORPAY_WEBHOOK_SECRET is not set: payments are still confirmed when the customer returns to the site, " +
+        "and by the payment sweep, but not when they close the browser mid-payment."
+    );
+  }
   if (problems.length) {
     throw new Error(`Shopizo cannot start:\n- ${problems.join("\n- ")}`);
   }

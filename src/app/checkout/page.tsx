@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -16,12 +16,20 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
 import { formatPrice } from "@/lib/utils";
+import { payWithRazorpay } from "@/lib/razorpayCheckout";
 import { toast } from "sonner";
+
+type PaymentMethod = "RAZORPAY" | "COD";
+
+async function fetchPaymentConfig(): Promise<{ razorpay: boolean }> {
+  const res = await fetch("/api/payments/config");
+  return res.ok ? res.json() : { razorpay: false };
+}
 
 export default function CheckoutPage() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
-  const { items, subtotal, shipping, discount, total, coupon, clearCart } = useCart();
+  const { items, subtotal, shipping, discount, total, coupon, clearCart, refreshCart } = useCart();
 
   // Address form states
   const [selectedAddressId, setSelectedAddressId] = useState<string>("new");
@@ -33,14 +41,23 @@ export default function CheckoutPage() {
   const [postalCode, setPostalCode] = useState("560038");
   const [phone, setPhone] = useState("");
 
-  // Payment method: "CARD_TEST" | "COD"
-  const [paymentMethod, setPaymentMethod] = useState<"CARD_TEST" | "COD">("CARD_TEST");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("RAZORPAY");
+  // null until /api/payments/config answers; false when the store has no Razorpay keys.
+  const [onlineAvailable, setOnlineAvailable] = useState<boolean | null>(null);
 
-  // Simulated test card fields
-  const [cardName] = useState("Rahul Sharma"); // test-mode card, not editable
-  const [cardNumber, setCardNumber] = useState("4242 •••• •••• 4242");
-  const [cardExpiry, setCardExpiry] = useState("12/28");
-  const [cardCvv, setCardCvv] = useState("888");
+  useEffect(() => {
+    let active = true;
+    fetchPaymentConfig()
+      .catch(() => ({ razorpay: false }))
+      .then((config) => {
+        if (!active) return;
+        setOnlineAvailable(config.razorpay);
+        if (!config.razorpay) setPaymentMethod("COD");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [notes] = useState(""); // no notes field in the form yet
   const [submitting, setSubmitting] = useState(false);
@@ -123,13 +140,6 @@ export default function CheckoutPage() {
         paymentMethod,
         couponCode: coupon?.code || null,
         notes,
-        cardTestDetails:
-          paymentMethod === "CARD_TEST"
-            ? {
-                cardHolder: cardName,
-                cardNumber: cardNumber.replace(/\s+/g, ""),
-              }
-            : null,
       };
 
       const res = await fetch("/api/orders", {
@@ -146,9 +156,28 @@ export default function CheckoutPage() {
         return;
       }
 
-      clearCart();
-      toast.success("Order confirmed successfully!");
-      router.push(`/checkout/confirmation?orderId=${data.orderId}&orderNumber=${data.orderNumber}`);
+      const confirmationUrl = `/checkout/confirmation?orderId=${data.orderId}&orderNumber=${data.orderNumber}`;
+
+      if (!data.payment) {
+        clearCart();
+        toast.success("Order confirmed successfully!");
+        router.push(confirmationUrl);
+        return;
+      }
+
+      // Online: stock is held for this order while the customer pays in Razorpay's window.
+      const result = await payWithRazorpay(data.payment);
+      if (result.status === "paid") {
+        await refreshCart(); // the server removed the purchased items
+        toast.success("Payment received. Order confirmed!");
+        router.push(confirmationUrl);
+      } else if (result.status === "dismissed") {
+        toast.info("Payment not completed. Your items are held for 30 minutes; you can pay from this order's page.");
+        router.push(`/orders/${data.orderId}`);
+      } else {
+        toast.error(result.message);
+        router.push(`/orders/${data.orderId}`);
+      }
     } catch {
       toast.error("Network error while submitting order");
       setSubmitting(false);
@@ -189,7 +218,7 @@ export default function CheckoutPage() {
         <h1 className="text-2xl sm:text-3xl font-black text-gray-950 tracking-tight">
           Secure Checkout
         </h1>
-        <p className="text-xs text-gray-500 mt-1">Complete your delivery address and test-mode payment</p>
+        <p className="text-xs text-gray-500 mt-1">Confirm your delivery address and choose how to pay</p>
       </div>
 
       <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -331,15 +360,19 @@ export default function CheckoutPage() {
           <div className="bg-white rounded-3xl border border-gray-100 p-6 shadow-xs space-y-5">
             <div className="flex items-center gap-2 text-indigo-700 font-bold text-sm">
               <CreditCard className="w-4 h-4 text-indigo-600" />
-              <span>2. Payment Option (Sandbox Demo Gateway)</span>
+              <span>2. Payment Method</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Sandbox Card Option */}
-              <div
-                onClick={() => setPaymentMethod("CARD_TEST")}
-                className={`p-4 rounded-2xl border cursor-pointer transition-all ${
-                  paymentMethod === "CARD_TEST"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" role="radiogroup" aria-label="Payment method">
+              {/* Online payment via Razorpay */}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={paymentMethod === "RAZORPAY"}
+                disabled={!onlineAvailable}
+                onClick={() => setPaymentMethod("RAZORPAY")}
+                className={`text-left p-4 rounded-2xl border transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                  paymentMethod === "RAZORPAY"
                     ? "border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-500/20"
                     : "border-gray-200 hover:border-gray-300"
                 }`}
@@ -347,21 +380,24 @@ export default function CheckoutPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 font-bold text-xs text-gray-900">
                     <CreditCard className="w-4 h-4 text-indigo-600" />
-                    <span>Credit / Debit Card (Test Mode)</span>
+                    <span>Pay Online</span>
                   </div>
-                  {paymentMethod === "CARD_TEST" && (
-                    <CheckCircle2 className="w-4 h-4 text-indigo-600" />
-                  )}
+                  {paymentMethod === "RAZORPAY" && <CheckCircle2 className="w-4 h-4 text-indigo-600" />}
                 </div>
                 <p className="text-[11px] text-gray-500 mt-2 leading-relaxed">
-                  Instant sandbox simulation. No actual bank charge made.
+                  {onlineAvailable === false
+                    ? "Online payment is unavailable right now."
+                    : "UPI, cards, netbanking and wallets, secured by Razorpay."}
                 </p>
-              </div>
+              </button>
 
               {/* Cash On Delivery Option */}
-              <div
+              <button
+                type="button"
+                role="radio"
+                aria-checked={paymentMethod === "COD"}
                 onClick={() => setPaymentMethod("COD")}
-                className={`p-4 rounded-2xl border cursor-pointer transition-all ${
+                className={`text-left p-4 rounded-2xl border transition-all ${
                   paymentMethod === "COD"
                     ? "border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-500/20"
                     : "border-gray-200 hover:border-gray-300"
@@ -372,62 +408,22 @@ export default function CheckoutPage() {
                     <Banknote className="w-4 h-4 text-emerald-600" />
                     <span>Cash on Delivery (COD)</span>
                   </div>
-                  {paymentMethod === "COD" && (
-                    <CheckCircle2 className="w-4 h-4 text-indigo-600" />
-                  )}
+                  {paymentMethod === "COD" && <CheckCircle2 className="w-4 h-4 text-indigo-600" />}
                 </div>
                 <p className="text-[11px] text-gray-500 mt-2 leading-relaxed">
                   Pay via cash or UPI directly to the courier executive upon parcel delivery.
                 </p>
-              </div>
+              </button>
             </div>
 
-            {/* Card Simulator Fields when CARD_TEST selected */}
-            {paymentMethod === "CARD_TEST" && (
-              <div className="p-4 rounded-2xl bg-slate-900 text-white space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono tracking-widest text-indigo-400 uppercase font-bold">
-                    Sandbox Card Simulator
-                  </span>
-                  <span className="text-xs bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded font-mono">
-                    VISA / MC Test
-                  </span>
-                </div>
-
-                <div className="space-y-2 text-xs">
-                  <div>
-                    <label className="text-[10px] text-gray-400 uppercase">Card Number</label>
-                    <input
-                      type="text"
-                      value={cardNumber}
-                      onChange={(e) => setCardNumber(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[10px] text-gray-400 uppercase">Expiry</label>
-                      <input
-                        type="text"
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(e.target.value)}
-                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-gray-400 uppercase">CVV</label>
-                      <input
-                        type="password"
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(e.target.value)}
-                        maxLength={4}
-                        className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
+            {paymentMethod === "RAZORPAY" && (
+              <p className="flex items-start gap-2 text-[11px] text-gray-500 leading-relaxed">
+                <Lock className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                <span>
+                  You&apos;ll pay in Razorpay&apos;s secure window. Shopizo never sees your card or bank details.
+                  Your items are held for 30 minutes while you pay.
+                </span>
+              </p>
             )}
           </div>
         </div>
@@ -481,13 +477,15 @@ export default function CheckoutPage() {
               disabled={submitting}
               className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 px-6 rounded-2xl shadow-lg shadow-emerald-600/20 text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all hover:scale-[1.02] active:scale-95 disabled:opacity-50"
             >
-              {submitting ? "Confirming Order..." : "Place Order & Pay"}
+              {submitting
+                ? paymentMethod === "COD" ? "Placing Order..." : "Waiting for Payment..."
+                : paymentMethod === "COD" ? "Place Order" : `Pay ${formatPrice(total)}`}
               <ArrowRight className="w-4 h-4" />
             </button>
 
             <div className="flex items-center justify-center gap-2 text-[10px] text-gray-400">
               <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span>Zero Risk Sandbox Demo • Real Database Updates</span>
+              <span>{paymentMethod === "COD" ? "Pay when your order arrives" : "Payments secured by Razorpay"}</span>
             </div>
           </div>
         </div>

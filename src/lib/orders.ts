@@ -1,8 +1,9 @@
 import { OrderStatus } from "@/generated/prisma/client";
 import { withTransactionRetry } from "./ids";
 import { prisma } from "./prisma";
+import { refundOrderPayment } from "./payments/refunds";
 
-export const CANCELLABLE_STATUSES: OrderStatus[] = ["PENDING", "CONFIRMED", "PROCESSING"];
+export const CANCELLABLE_STATUSES: OrderStatus[] = ["AWAITING_PAYMENT", "PENDING", "CONFIRMED", "PROCESSING"];
 
 type StockLine = { productId: string; variantId: string | null; quantity: number };
 
@@ -21,34 +22,50 @@ export function stockLockOrder<T extends StockLine>(lines: T[]) {
 }
 
 /**
- * Cancels an order atomically and returns its items to stock.
- * The status change is conditional, so two simultaneous cancel requests
- * can't both succeed (and restock twice). Returns false if the order
- * was no longer cancellable.
+ * Cancels an order atomically: returns its items to stock and gives back its coupon use.
+ * The status change is conditional, so two simultaneous cancel requests can't both
+ * succeed (and restock twice). Returns false if the order was no longer cancellable.
+ *
+ * A paid Razorpay order stays paymentStatus PAID until Razorpay accepts the refund, which
+ * is requested after the cancellation commits. If that request fails, the payment sweep
+ * (src/lib/payments/service.ts) retries it.
  */
 export async function cancelOrderAndRestock(params: {
   orderId: string;
   reason: string;
   location: string;
+  description?: string;
+  /** Only cancel if the order is in one of these statuses (default: CANCELLABLE_STATUSES). */
+  fromStatuses?: OrderStatus[];
 }): Promise<boolean> {
   const { orderId, reason, location } = params;
+  const fromStatuses = params.fromStatuses ?? CANCELLABLE_STATUSES;
 
-  return withTransactionRetry(() => prisma.$transaction(async (tx) => {
+  const result = await withTransactionRetry(() => prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: orderId },
-      select: { paymentStatus: true, items: { select: { productId: true, variantId: true, quantity: true } } },
+      select: {
+        paymentStatus: true,
+        paymentMethod: true,
+        couponId: true,
+        items: { select: { productId: true, variantId: true, quantity: true } },
+      },
     });
-    if (!order) return false;
+    if (!order) return null;
 
+    const paidOnline = order.paymentStatus === "PAID" && order.paymentMethod === "RAZORPAY";
     const updated = await tx.order.updateMany({
-      where: { id: orderId, status: { in: CANCELLABLE_STATUSES } },
+      where: { id: orderId, status: { in: fromStatuses } },
       data: {
         status: "CANCELLED",
         cancellationReason: reason,
-        paymentStatus: order.paymentStatus === "PAID" ? "REFUNDED" : "PENDING",
+        paymentDueAt: null,
+        // Real payments are marked REFUNDED only once Razorpay accepts the refund.
+        // Older demo card orders never moved money, so they are marked refunded at once.
+        paymentStatus: paidOnline ? "PAID" : order.paymentStatus === "PAID" ? "REFUNDED" : "PENDING",
       },
     });
-    if (updated.count === 0) return false;
+    if (updated.count === 0) return null;
 
     const { variants, products } = stockLockOrder(order.items);
     for (const item of variants) {
@@ -64,17 +81,29 @@ export async function cancelOrderAndRestock(params: {
       });
     }
 
+    // The order never completed, so its coupon use is given back.
+    if (order.couponId) {
+      await tx.coupon.updateMany({
+        where: { id: order.couponId, usedCount: { gt: 0 } },
+        data: { usedCount: { decrement: 1 } },
+      });
+    }
+
     await tx.shipmentEvent.create({
       data: {
         orderId,
         status: "CANCELLED",
         location,
-        description: `Order cancelled by customer. Reason: ${reason}`,
+        description: params.description ?? `Order cancelled by customer. Reason: ${reason}`,
       },
     });
 
-    return true;
+    return { paidOnline };
   }));
+
+  if (!result) return false;
+  if (result.paidOnline) await refundOrderPayment(orderId, reason);
+  return true;
 }
 
 /** The delivery address copied onto the order at checkout (Order.addressSnapshot). */

@@ -9,7 +9,17 @@ import {
   generateTransactionId,
   withTransactionRetry,
 } from "@/lib/ids";
-import { stockLockOrder } from "@/lib/orders";
+import { cancelOrderAndRestock, stockLockOrder } from "@/lib/orders";
+import { razorpayEnabled } from "@/lib/payments/razorpay";
+import {
+  MIN_ONLINE_AMOUNT,
+  PAYMENT_WINDOW_MS,
+  startOnlinePayment,
+  sweepPaymentsQuietly,
+} from "@/lib/payments/service";
+
+const PAYMENT_METHODS = ["RAZORPAY", "COD"] as const;
+type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 // Thrown inside the checkout transaction for problems the customer can fix (sold out, bad coupon).
 // Throwing rolls back everything, including stock and coupon usage.
@@ -55,13 +65,18 @@ export async function POST(req: NextRequest) {
     if (limited) return limited;
 
     const body = await req.json();
-    const {
-      address,
-      paymentMethod = "CARD_TEST",
-      couponCode,
-      notes,
-      cardTestDetails,
-    } = body;
+    const { address, couponCode, notes } = body;
+    const paymentMethod: PaymentMethod = body.paymentMethod ?? "RAZORPAY";
+
+    if (!PAYMENT_METHODS.includes(paymentMethod)) {
+      return NextResponse.json({ error: "Choose online payment or Cash on Delivery." }, { status: 400 });
+    }
+    if (paymentMethod === "RAZORPAY" && !razorpayEnabled()) {
+      return NextResponse.json(
+        { error: "Online payment is not available right now. Please choose Cash on Delivery." },
+        { status: 400 }
+      );
+    }
 
     if (!address || !address.fullName || !address.addressLine1 || !address.city || !address.postalCode || !address.phone) {
       return NextResponse.json(
@@ -69,6 +84,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    // Release stock held by unpaid orders whose payment window has closed.
+    await sweepPaymentsQuietly();
 
     // Fetch user's cart items
     const cartItems = await prisma.cartItem.findMany({
@@ -134,9 +152,7 @@ export async function POST(req: NextRequest) {
         ? 0
         : SHOPIZO_POLICIES.shipping.standardDeliveryFee;
 
-    const paymentStatus: "PAID" | "PENDING" = paymentMethod === "CARD_TEST" ? "PAID" : "PENDING";
-    // Test mode only: raw card details are never read or stored.
-    void cardTestDetails;
+    const online = paymentMethod === "RAZORPAY";
 
     // One atomic transaction: coupon redemption, stock reservation, order creation, cart clear.
     // Every check that guards money or stock happens inside it, with conditional updates,
@@ -207,6 +223,9 @@ export async function POST(req: NextRequest) {
         }
 
         const finalTotal = Math.max(0, calculatedSubtotal + shippingFee - discountAmount);
+        if (online && finalTotal < MIN_ONLINE_AMOUNT) {
+          throw new CheckoutError("This order total is too small to pay online. Please choose Cash on Delivery.");
+        }
 
         // 3. Create the order
         const newOrder = await tx.order.create({
@@ -214,14 +233,16 @@ export async function POST(req: NextRequest) {
             orderNumber: generateOrderNumber(),
             userId: user.id,
             addressSnapshot: JSON.stringify(address),
-            status: "CONFIRMED",
+            // Online orders hold stock until paid; COD orders are confirmed straight away.
+            status: online ? "AWAITING_PAYMENT" : "CONFIRMED",
+            paymentDueAt: online ? new Date(Date.now() + PAYMENT_WINDOW_MS) : null,
             subtotal: calculatedSubtotal,
             discount: discountAmount,
             shippingFee,
             tax: 0,
             total: finalTotal,
             paymentMethod,
-            paymentStatus,
+            paymentStatus: "PENDING",
             couponId: validCouponId,
             notes: notes || null,
             trackingNumber: generateTrackingNumber(),
@@ -236,45 +257,73 @@ export async function POST(req: NextRequest) {
                   amount: finalTotal,
                   currency: "INR",
                   method: paymentMethod,
-                  status: paymentStatus,
+                  status: "PENDING",
                   transactionId: generateTransactionId(),
-                  paymentGatewayData: JSON.stringify({
-                    gateway: "Shopizo Sandbox Gateway",
-                    paymentMode: paymentMethod,
-                    verifiedAt: new Date().toISOString(),
-                  }),
+                  paymentGatewayData: JSON.stringify({ gateway: online ? "razorpay" : "cod" }),
                 },
               ],
             },
-            shipmentEvents: {
-              create: [
-                {
-                  status: "CONFIRMED",
-                  location: "Shopizo Central Hub, Bengaluru",
-                  description: "Payment confirmed. Order received and verified for packing.",
+            // Online orders get their "confirmed" event when the payment is settled.
+            shipmentEvents: online
+              ? undefined
+              : {
+                  create: [
+                    {
+                      status: "CONFIRMED",
+                      location: "Shopizo Central Hub, Bengaluru",
+                      description: "Order received and verified for packing. Pay on delivery.",
+                    },
+                  ],
                 },
-              ],
-            },
           },
           include: {
             items: true,
           },
         });
 
-        // 4. Clear customer's cart
-        await tx.cartItem.deleteMany({
-          where: { userId: user.id },
-        });
+        // 4. COD: clear the cart now. Online: the cart is kept until the payment succeeds,
+        //    so an abandoned payment doesn't lose it.
+        if (!online) {
+          await tx.cartItem.deleteMany({ where: { userId: user.id } });
+        }
 
         return newOrder;
       })
     );
+
+    if (online) {
+      try {
+        const payment = await startOnlinePayment(order.id);
+        return NextResponse.json({
+          success: true,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          total: order.total,
+          status: "AWAITING_PAYMENT",
+          payment,
+        });
+      } catch (err) {
+        console.error(`Could not start payment for order ${order.orderNumber}:`, err);
+        await cancelOrderAndRestock({
+          orderId: order.id,
+          reason: "Payment could not be started",
+          location: "Shopizo Payments",
+          description: "Order cancelled because the payment could not be started. Items returned to stock.",
+          fromStatuses: ["AWAITING_PAYMENT"],
+        });
+        return NextResponse.json(
+          { error: "We couldn't start the payment. Nothing was charged. Please try again or choose Cash on Delivery." },
+          { status: 502 }
+        );
+      }
+    }
 
     return NextResponse.json({
       success: true,
       orderId: order.id,
       orderNumber: order.orderNumber,
       total: order.total,
+      status: order.status,
       trackingNumber: order.trackingNumber,
       message: "Order placed successfully!",
     });

@@ -83,4 +83,6 @@ export const RULES = {
   couponValidate: { name: "coupon", limit: 20, windowMs: MINUTE },
   tickets: { name: "tickets", limit: 5, windowMs: 10 * MINUTE },
   checkout: { name: "checkout", limit: 10, windowMs: MINUTE },
+  /** Payment confirmation and "pay now" retries, per user. */
+  payment: { name: "payment", limit: 20, windowMs: MINUTE },
 } satisfies Record<string, LimitRule>;

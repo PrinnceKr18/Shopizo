@@ -39,9 +39,10 @@ export async function GET(req: NextRequest) {
       prisma.supportTicket.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }),
     ]);
 
-    // Total gross sales from non-cancelled orders
+    // Gross sales: orders that went through. Cancelled, refunded and still-unpaid online orders don't count.
+    const NOT_SALES = new Set(["CANCELLED", "REFUNDED", "AWAITING_PAYMENT"]);
     const totalSales = orders
-      .filter((o) => o.status !== "CANCELLED" && o.status !== "REFUNDED")
+      .filter((o) => !NOT_SALES.has(o.status))
       .reduce((sum, o) => sum + o.total, 0);
 
     // Orders by status
@@ -61,7 +62,7 @@ export async function GET(req: NextRequest) {
     }
 
     for (const ord of orders) {
-      if (ord.status === "CANCELLED") continue;
+      if (NOT_SALES.has(ord.status)) continue;
       const dateKey = new Date(ord.createdAt).toLocaleDateString("en-IN", {
         month: "short",
         day: "numeric",

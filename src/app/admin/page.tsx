@@ -186,10 +186,11 @@ export default function AdminDashboardPage() {
 
       if (res.ok) {
         toast.success(`Order marked as ${status}`);
-        await loadAllAdminData();
       } else {
-        toast.error("Could not update order");
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error || "Could not update order");
       }
+      await loadAllAdminData(); // also resets the dropdown if the change was refused
     } catch {
       toast.error("Network error");
     }
@@ -510,6 +511,7 @@ export default function AdminDashboardPage() {
                     onChange={(e) => handleUpdateOrderStatus(ord.id, e.target.value)}
                     className="bg-gray-50 border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-bold text-indigo-700"
                   >
+                    <option value="AWAITING_PAYMENT" disabled>AWAITING_PAYMENT</option>
                     <option value="PENDING">PENDING</option>
                     <option value="CONFIRMED">CONFIRMED</option>
                     <option value="PROCESSING">PROCESSING</option>
@@ -517,6 +519,7 @@ export default function AdminDashboardPage() {
                     <option value="OUT_FOR_DELIVERY">OUT_FOR_DELIVERY</option>
                     <option value="DELIVERED">DELIVERED</option>
                     <option value="CANCELLED">CANCELLED</option>
+                    <option value="REFUNDED">REFUNDED</option>
                   </select>
 
                   <Link

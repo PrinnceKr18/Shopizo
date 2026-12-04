@@ -221,7 +221,7 @@ export async function toolCheckOrderEligibility(
     cancellable: isCancellable,
     cancellationRule: isCancellable
       ? "This order can be cancelled right now because it has not dispatched."
-      : `Cannot cancel: Order is currently ${order.status}. (Only PENDING, CONFIRMED, or PROCESSING orders can be cancelled).`,
+      : `Cannot cancel: Order is currently ${order.status}. (Only orders that haven't shipped yet can be cancelled).`,
     returnable: isReturnEligible,
     returnRule: isReturnEligible
       ? "This order was delivered within the last 7 days and qualifies for a 7-day hassle-free return or replacement."
@@ -276,9 +276,9 @@ export async function toolExecuteOrderAction(
       orderNumber: order.orderNumber,
       newStatus: "CANCELLED",
       refundNote:
-        order.paymentMethod === "CARD_TEST" || order.paymentStatus === "PAID"
+        order.paymentStatus === "PAID"
           ? `100% refund of ${formatPrice(order.total)} initiated to original payment method (3-5 business days).`
-          : "No payment was captured (Cash On Delivery order cancelled).",
+          : "No payment was taken for this order, so there is nothing to refund.",
       message: `Order #${order.orderNumber} has been successfully cancelled in the Shopizo system.`,
     };
   }

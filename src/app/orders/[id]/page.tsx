@@ -9,10 +9,26 @@ import {
   CreditCard,
   RotateCcw,
   ChevronLeft,
+  Clock,
 } from "lucide-react";
 import { formatPrice, formatDate } from "@/lib/utils";
 import { toast } from "sonner";
+import { useCart } from "@/context/CartContext";
+import { payWithRazorpay } from "@/lib/razorpayCheckout";
 import type { ApiOrderDetail } from "@/types/api";
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  RAZORPAY: "Paid online (Razorpay)",
+  COD: "Cash On Delivery",
+  CARD_TEST: "Card (demo order)",
+};
+
+const PAYMENT_STATUS_STYLES: Record<string, string> = {
+  PAID: "text-emerald-600",
+  PENDING: "text-amber-600",
+  FAILED: "text-rose-600",
+  REFUNDED: "text-sky-600",
+};
 
 /** The order, or an error message to show. */
 async function fetchOrder(id: string): Promise<{ order: ApiOrderDetail } | { error: string }> {
@@ -47,6 +63,8 @@ export default function OrderDetailPage({
   const [returnModalOpen, setReturnModalOpen] = useState(false);
   const [returnReason, setReturnReason] = useState("");
   const [submittingAction, setSubmittingAction] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const { refreshCart } = useCart();
 
   const showOrder = (result: Awaited<ReturnType<typeof fetchOrder>>) => {
     if ("order" in result) setOrder(result.order);
@@ -123,6 +141,33 @@ export default function OrderDetailPage({
     }
   };
 
+  const handlePayNow = async () => {
+    if (!order) return;
+    setPaying(true);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/pay`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Could not start the payment");
+        await loadOrder();
+        return;
+      }
+      const result = await payWithRazorpay(data.payment);
+      if (result.status === "paid") {
+        toast.success("Payment received. Order confirmed!");
+        await refreshCart();
+        await loadOrder();
+      } else if (result.status === "error") {
+        toast.error(result.message);
+        await loadOrder();
+      }
+    } catch {
+      toast.error("Network error");
+    } finally {
+      setPaying(false);
+    }
+  };
+
   if (loading) {
     return <div className="p-16 text-center text-sm text-gray-500">Loading order details...</div>;
   }
@@ -140,7 +185,8 @@ export default function OrderDetailPage({
 
   // Determine current active step index
   const stepIndex = STATUS_STEPS.findIndex((s) => s.key === order.status);
-  const isCancellable = ["PENDING", "CONFIRMED", "PROCESSING"].includes(order.status);
+  const isCancellable = ["AWAITING_PAYMENT", "PENDING", "CONFIRMED", "PROCESSING"].includes(order.status);
+  const awaitingPayment = order.status === "AWAITING_PAYMENT";
   const isReturnable = order.status === "DELIVERED";
 
   return (
@@ -158,7 +204,7 @@ export default function OrderDetailPage({
           <h1 className="text-2xl font-black text-gray-950 flex items-center gap-2">
             <span>Order #{order.orderNumber}</span>
             <span className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase bg-indigo-50 text-indigo-700">
-              {order.status}
+              {awaitingPayment ? "Awaiting payment" : order.status.replace(/_/g, " ")}
             </span>
           </h1>
           <p className="text-xs text-gray-500 mt-1">Placed on {formatDate(order.createdAt)}</p>
@@ -186,6 +232,33 @@ export default function OrderDetailPage({
           )}
         </div>
       </div>
+
+      {awaitingPayment && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-3xl border border-amber-200 bg-amber-50">
+          <div className="flex items-start gap-3 text-xs text-amber-900">
+            <Clock className="w-5 h-5 text-amber-600 shrink-0" />
+            <div>
+              <p className="font-bold text-sm">Payment pending</p>
+              <p className="mt-0.5">
+                Your items are held until{" "}
+                <strong>
+                  {order.paymentDueAt
+                    ? new Date(order.paymentDueAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })
+                    : "soon"}
+                </strong>
+                . If payment isn&apos;t completed by then, the order is cancelled automatically and nothing is charged.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handlePayNow}
+            disabled={paying}
+            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shrink-0 disabled:opacity-50"
+          >
+            {paying ? "Opening payment..." : `Pay ${formatPrice(order.total)}`}
+          </button>
+        </div>
+      )}
 
       {/* Visual Tracking Stepper */}
       <div className="bg-white rounded-3xl border border-gray-100 p-6 sm:p-8 shadow-xs space-y-6">
@@ -333,11 +406,27 @@ export default function OrderDetailPage({
               <span>Payment Details</span>
             </div>
             <div className="space-y-1 text-gray-600">
-              <p>Method: <strong>{order.paymentMethod === "CARD_TEST" ? "Credit/Debit Card (Sandbox)" : "Cash On Delivery"}</strong></p>
-              <p>Status: <strong className="text-emerald-600">{order.paymentStatus}</strong></p>
+              <p>
+                Method:{" "}
+                <strong>
+                  {order.paymentMethod === "RAZORPAY" && order.paymentStatus !== "PAID" && order.paymentStatus !== "REFUNDED"
+                    ? "Online (Razorpay)"
+                    : PAYMENT_METHOD_LABELS[order.paymentMethod] ?? order.paymentMethod}
+                </strong>
+              </p>
+              <p>
+                Status:{" "}
+                <strong className={PAYMENT_STATUS_STYLES[order.paymentStatus] ?? "text-gray-700"}>
+                  {order.paymentMethod === "RAZORPAY" && order.status === "CANCELLED" && order.paymentStatus === "PAID"
+                    ? "REFUND IN PROGRESS"
+                    : order.paymentStatus}
+                </strong>
+              </p>
               {order.payments && order.payments.length > 0 && (
                 <p className="text-[10px] text-gray-400 font-mono">
-                  Txn ID: {order.payments[0].transactionId}
+                  {order.payments[0].gatewayPaymentId
+                    ? `Payment ID: ${order.payments[0].gatewayPaymentId}`
+                    : `Txn ID: ${order.payments[0].transactionId}`}
                 </p>
               )}
             </div>

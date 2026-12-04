@@ -53,7 +53,7 @@ export default function OrdersPage() {
 
   const filteredOrders = orders.filter((o) => {
     if (filter === "ACTIVE") {
-      return ["PENDING", "CONFIRMED", "PROCESSING", "SHIPPED", "OUT_FOR_DELIVERY"].includes(o.status);
+      return ["AWAITING_PAYMENT", "PENDING", "CONFIRMED", "PROCESSING", "SHIPPED", "OUT_FOR_DELIVERY"].includes(o.status);
     }
     if (filter === "DELIVERED") {
       return o.status === "DELIVERED";
@@ -66,6 +66,8 @@ export default function OrdersPage() {
 
   const getStatusBadge = (status: string) => {
     switch (status) {
+      case "AWAITING_PAYMENT":
+        return <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full">PAYMENT PENDING</span>;
       case "DELIVERED":
         return <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full">DELIVERED</span>;
       case "SHIPPED":

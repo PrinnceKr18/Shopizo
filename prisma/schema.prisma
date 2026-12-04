@@ -15,6 +15,7 @@ enum Role {
 }
 
 enum OrderStatus {
+  AWAITING_PAYMENT // online order created, stock held until paid or paymentDueAt passes
   PENDING
   CONFIRMED
   PROCESSING
@@ -217,8 +218,9 @@ model Order {
   shippingFee        Int            @default(0)
   tax                Int            @default(0)
   total              Int            // minor units
-  paymentMethod      String         // "CARD_TEST" | "COD" | "UPI_TEST"
+  paymentMethod      String         // "RAZORPAY" | "COD" (older demo orders: "CARD_TEST")
   paymentStatus      PaymentStatus  @default(PENDING)
+  paymentDueAt       DateTime?      // AWAITING_PAYMENT orders are cancelled after this
   couponId           String?
   notes              String?
   cancellationReason String?
@@ -236,6 +238,8 @@ model Order {
   shipmentEvents     ShipmentEvent[]
   returnRequests     ReturnRefundRequest[]
   supportTickets     SupportTicket[]
+
+  @@index([status, paymentDueAt])
 }
 
 model OrderItem {
@@ -261,9 +265,12 @@ model Payment {
   orderId            String
   amount             Int           // minor units
   currency           String        @default("INR")
-  method             String        // "CARD_TEST" | "COD" | "UPI_TEST"
+  method             String        // "RAZORPAY" | "COD" (older demo orders: "CARD_TEST")
   status             PaymentStatus @default(PENDING)
   transactionId      String        @unique
+  gatewayOrderId     String?       @unique // Razorpay order_...
+  gatewayPaymentId   String?       @unique // Razorpay pay_... once paid
+  gatewayRefundId    String?       // Razorpay rfnd_... once refunded
   paymentGatewayData String?       // JSON metadata
   createdAt          DateTime      @default(now())
 

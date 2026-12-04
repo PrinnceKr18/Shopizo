@@ -40,10 +40,12 @@ Shopizo is a full-stack, responsive modern e-commerce web platform built with **
   - `SHOPIZO10`: 10% off on orders above ₹999 (Max ₹500)
   - `WELCOME500`: Flat ₹500 off on orders above ₹2,499
   - `SUPERDEAL20`: 20% festive discount up to ₹1,000 on orders above ₹1,500
-- **Secure Sandbox Checkout**:
+- **Checkout & Payments**:
   - Saved delivery address selector with default badge or new address form.
-  - Sandbox test card payment simulation (credit/debit cards with card preview; raw card numbers are never stored) or Cash on Delivery (COD).
-  - Automatic inventory decrement and order creation with unique `#SHP-2025-XXXX` references.
+  - Online payment through **Razorpay** (UPI, cards, netbanking, wallets) or Cash on Delivery (COD). Shopizo never sees card or bank details.
+  - Online orders hold their stock for 30 minutes while the customer pays; unpaid orders are cancelled automatically and their stock and coupon released.
+  - Payments are confirmed server-side (signature check plus fetching the payment from Razorpay) and by signed webhooks; cancelling a paid order refunds it through Razorpay.
+  - Automatic inventory decrement and order creation with unique `#SHP-2026-XXXXXXXX` references.
   - Confetti celebration confirmation screen with live shipment tracking links.
 
 ### 4. Order Management & Tracking
@@ -146,7 +148,17 @@ The database URL lives in `.env` and is read by `prisma.config.ts` (Prisma 7). T
 npm run dev   # http://localhost:3000 (or the next free port)
 ```
 
-### 5. Tests
+### 5. Online Payments (Razorpay)
+Without Razorpay keys the store offers Cash on Delivery only. To take online payments:
+
+1. In the [Razorpay Dashboard](https://dashboard.razorpay.com), switch to **Test Mode** and generate API keys. Put them in `.env` as `RAZORPAY_KEY_ID` (`rzp_test_...`) and `RAZORPAY_KEY_SECRET`, then restart.
+2. Pay with Razorpay's [test cards and UPI IDs](https://razorpay.com/docs/payments/payments/test-card-details/) (e.g. UPI `success@razorpay`).
+3. For deployment, add a webhook (Dashboard → Webhooks) to `https://<your-domain>/api/payments/razorpay/webhook` with events `payment.captured`, `payment.authorized`, `payment.failed` and `order.paid`, and set `RAZORPAY_WEBHOOK_SECRET` to its secret. This confirms payments even when a customer closes the tab mid-payment. Webhooks can't reach `localhost`; locally, payments are confirmed by the browser and by the sweep below.
+4. Set `CRON_SECRET` and have a scheduler call `POST /api/cron/payments` with `Authorization: Bearer <CRON_SECRET>` every 5 minutes. It cancels unpaid orders past their 30-minute window (checking with Razorpay first) and retries any refund Razorpay refused. Checkout also runs it, but the scheduler keeps stock moving on quiet days.
+
+Use `rzp_live_` keys only in production; the server refuses to start with live keys anywhere else.
+
+### 6. Tests
 ```bash
 npm test            # unit + integration tests (needs the Docker database running)
 npm run test:evals  # live AI assistant evals (needs GROQ_API_KEY; uses your Groq quota)
