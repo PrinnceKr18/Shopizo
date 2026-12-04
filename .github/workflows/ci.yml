@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: shopizo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: shopizo
+          POSTGRES_PASSWORD: shopizo_ci_password
+          POSTGRES_DB: shopizo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shopizo -d shopizo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Tests create and drop their own shopizo_test_* database on this server.
+      TEST_DATABASE_SERVER_URL: postgresql://shopizo:shopizo_ci_password@localhost:5432
+      # Used by prisma generate, migrate deploy and the build.
+      DATABASE_URL: postgresql://shopizo:shopizo_ci_password@localhost:5432/shopizo?schema=public
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci # postinstall runs prisma generate
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Tests
+        run: npm test
+
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Build
+        # A throwaway random secret: the app refuses short or published ones.
+        run: |
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          npm run build

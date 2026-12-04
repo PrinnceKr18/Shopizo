@@ -1,0 +1,354 @@
+// The connection URL lives in prisma.config.ts (Prisma 7).
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+enum Role {
+  CUSTOMER
+  STAFF
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLATION_REQUESTED
+  CANCELLED
+  RETURN_REQUESTED
+  RETURNED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_ON_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+model User {
+  id            String         @id @default(cuid())
+  name          String
+  email         String         @unique
+  passwordHash  String
+  role          Role           @default(CUSTOMER)
+  phone         String?
+  avatarUrl     String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  addresses     Address[]
+  orders        Order[]
+  reviews       Review[]
+  wishlists     Wishlist[]
+  cartItems     CartItem[]
+  supportTickets SupportTicket[] @relation("CustomerTickets")
+  assignedTickets SupportTicket[] @relation("AssignedStaffTickets")
+  supportMessages SupportMessage[]
+  chatSessions  ChatSession[]
+  returnRequests ReturnRefundRequest[]
+}
+
+model Address {
+  id           String   @id @default(cuid())
+  userId       String
+  fullName     String
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String
+  postalCode   String
+  country      String   @default("India")
+  phone        String
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?
+  imageUrl    String?
+  createdAt   DateTime  @default(now())
+
+  products    Product[]
+}
+
+model Product {
+  id              String           @id @default(cuid())
+  name            String
+  slug            String           @unique
+  description     String
+  price           Int              // in paise/cents (integer minor units, e.g. 199900 = ₹1,999.00)
+  compareAtPrice  Int?             // e.g. 399900 = ₹3,999.00
+  discountPercent Int?             // calculated or overridden
+  categoryId      String
+  brand           String
+  sku             String           @unique
+  stock           Int              @default(50)
+  isFeatured      Boolean          @default(false)
+  isTrending      Boolean          @default(false)
+  isDeal          Boolean          @default(false)
+  rating          Float            @default(4.5)
+  reviewCount     Int              @default(0)
+  images          String           // JSON stringified array of URLs
+  specifications  String           // JSON stringified key-value specs
+  tags            String           // comma separated tags
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  category        Category         @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  variants        ProductVariant[]
+  reviews         Review[]
+  wishlists       Wishlist[]
+  cartItems       CartItem[]
+  orderItems      OrderItem[]
+}
+
+model ProductVariant {
+  id         String     @id @default(cuid())
+  productId  String
+  name       String     // e.g. "Midnight Blue / Large"
+  sku        String     @unique
+  price      Int        // minor units
+  stock      Int        @default(20)
+  attributes String     // JSON stringified { color: "Midnight Blue", size: "L" }
+  createdAt  DateTime   @default(now())
+
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+}
+
+model Review {
+  id                 String   @id @default(cuid())
+  productId          String
+  userId             String
+  rating             Int      // 1 to 5
+  title              String
+  comment            String
+  isVerifiedPurchase Boolean  @default(true)
+  createdAt          DateTime @default(now())
+
+  product            Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Wishlist {
+  id        String   @id @default(cuid())
+  userId    String
+  productId String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+}
+
+model CartItem {
+  id        String          @id @default(cuid())
+  userId    String
+  productId String
+  variantId String?
+  quantity  Int             @default(1)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, productId, variantId])
+}
+
+model Coupon {
+  id            String    @id @default(cuid())
+  code          String    @unique
+  description   String
+  discountType  String    // "PERCENT" or "FIXED"
+  discountValue Int       // minor units if fixed, or percentage number (e.g. 15 for 15%)
+  minOrderValue Int       @default(0) // minor units
+  maxDiscount   Int?      // minor units
+  expiresAt     DateTime?
+  isActive      Boolean   @default(true)
+  usageLimit    Int       @default(1000)
+  usedCount     Int       @default(0)
+  createdAt     DateTime  @default(now())
+
+  orders        Order[]
+}
+
+model Order {
+  id                 String         @id @default(cuid())
+  orderNumber        String         @unique // e.g. "SHP-2025-9821"
+  userId             String
+  addressSnapshot    String         // JSON stringified address
+  status             OrderStatus    @default(CONFIRMED)
+  subtotal           Int            // minor units
+  discount           Int            @default(0)
+  shippingFee        Int            @default(0)
+  tax                Int            @default(0)
+  total              Int            // minor units
+  paymentMethod      String         // "CARD_TEST" | "COD" | "UPI_TEST"
+  paymentStatus      PaymentStatus  @default(PENDING)
+  couponId           String?
+  notes              String?
+  cancellationReason String?
+  returnReason       String?
+  trackingNumber     String?
+  carrier            String?        @default("Shopizo Express")
+  estimatedDelivery  DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  user               User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  coupon             Coupon?        @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  items              OrderItem[]
+  payments           Payment[]
+  shipmentEvents     ShipmentEvent[]
+  returnRequests     ReturnRefundRequest[]
+  supportTickets     SupportTicket[]
+}
+
+model OrderItem {
+  id          String          @id @default(cuid())
+  orderId     String
+  productId   String
+  variantId   String?
+  productName String
+  productSku  String
+  price       Int             // minor units
+  quantity    Int
+  subtotal    Int             // minor units
+  imageUrl    String
+  createdAt   DateTime        @default(now())
+
+  order       Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant     ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+}
+
+model Payment {
+  id                 String        @id @default(cuid())
+  orderId            String
+  amount             Int           // minor units
+  currency           String        @default("INR")
+  method             String        // "CARD_TEST" | "COD" | "UPI_TEST"
+  status             PaymentStatus @default(PENDING)
+  transactionId      String        @unique
+  paymentGatewayData String?       // JSON metadata
+  createdAt          DateTime      @default(now())
+
+  order              Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model ShipmentEvent {
+  id          String      @id @default(cuid())
+  orderId     String
+  status      OrderStatus
+  location    String
+  description String
+  timestamp   DateTime    @default(now())
+
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model ReturnRefundRequest {
+  id           String    @id @default(cuid())
+  orderId      String
+  userId       String
+  reason       String
+  comments     String?
+  status       String    @default("REQUESTED") // REQUESTED, APPROVED, REJECTED, COMPLETED
+  refundAmount Int       // minor units
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  order        Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SupportTicket {
+  id            String         @id @default(cuid())
+  ticketNumber  String         @unique // e.g. "TCK-8492"
+  userId        String?
+  customerName  String
+  customerEmail String
+  orderId       String?
+  category      String         // "ORDERS", "PAYMENTS", "RETURNS", "PRODUCT_INQUIRY", "TECHNICAL", "OTHER"
+  priority      TicketPriority @default(MEDIUM)
+  status        TicketStatus   @default(OPEN)
+  subject       String
+  assignedToId  String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  user          User?          @relation("CustomerTickets", fields: [userId], references: [id], onDelete: SetNull)
+  assignedTo    User?          @relation("AssignedStaffTickets", fields: [assignedToId], references: [id], onDelete: SetNull)
+  order         Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  messages      SupportMessage[]
+}
+
+model SupportMessage {
+  id             String        @id @default(cuid())
+  ticketId       String
+  senderId       String?
+  senderRole     String        // "CUSTOMER" | "STAFF" | "ADMIN" | "SYSTEM"
+  message        String
+  isInternalNote Boolean       @default(false)
+  createdAt      DateTime      @default(now())
+
+  ticket         SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender         User?         @relation(fields: [senderId], references: [id], onDelete: SetNull)
+}
+
+model ChatSession {
+  id             String        @id @default(cuid())
+  userId         String?
+  guestSessionId String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  user           User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  messages       ChatMessage[]
+}
+
+model ChatMessage {
+  id          String      @id @default(cuid())
+  sessionId   String
+  role        String      // "user" | "assistant" | "system" | "tool"
+  content     String
+  toolCalls   String?     // JSON metadata
+  toolResults String?     // JSON metadata
+  createdAt   DateTime    @default(now())
+
+  session     ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}

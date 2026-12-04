@@ -1,0 +1,24 @@
+﻿# Local development database. Start: `npm run db:up`  Stop: `npm run db:down`
+# Data persists in the named volume `shopizo-pgdata` until you remove it.
+# Port 5434 on the host (5432/5433 are used by other local projects).
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: shopizo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: shopizo
+      POSTGRES_PASSWORD: shopizo_dev_password # local development only
+      POSTGRES_DB: shopizo
+    ports:
+      - "127.0.0.1:5434:5432" # reachable from this machine only
+    volumes:
+      - shopizo-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopizo -d shopizo"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  shopizo-pgdata:
